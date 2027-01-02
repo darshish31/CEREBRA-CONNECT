@@ -1,4 +1,37 @@
+# Python cache and compiled files
+__pycache__/
+*.py[codz]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Dataset and cache
 data/
 cache/
 slurm_logs/
-__pycache__
+
+# Model checkpoints and tensors
+*.pth
+*.pt
+
+# Logs and temporary files
+*.log
+4.51
+tempCodeRunnerFile.py
+
+# Environment secrets
+.env
+.envrc
+
+# IDE and notebook files
+.ipynb_checkpoints/
+.vscode/
+
+# Build files
+build/
+dist/
+*.egg-info/

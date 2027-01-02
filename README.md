@@ -1,6 +1,33 @@
-# ENIGMA
 
-An EEG-to-Image decoding model that reconstructs visual images from EEG brain signals using spatiotemporal CNNs and diffusion models.
+# CEREBRA-CONNECT – ENIGMA
+
+## Project Overview
+
+CEREBRA-CONNECT explores EEG-based brain signal analysis using deep learning techniques. This repository contains the ENIGMA implementation for associating EEG signals with visual image representations.
+
+## Experiment Details
+
+- **Dataset:** Alljoined-1.6M
+- **Subject:** sub-02
+- **Model:** ENIGMA
+- **Task:** EEG-based image retrieval
+- **Framework:** PyTorch
+- **Evaluation:** Top-K retrieval accuracy
+
+## Experimental Results
+
+Evaluation performed using 200 test candidates.
+
+| Metric | Accuracy |
+|---|---:|
+| Top-1 | 1.0% |
+| Top-5 | 4.5% |
+| Top-10 | 7.5% |
+| Top-20 | 14.5% |
+| Top-50 | 35% |
+| Top-100 | 55.5% |
+
+These results represent the current experimental checkpoint.
 
 ## Installation
 
@@ -9,59 +36,32 @@ conda env create -f environment.yml
 conda activate enigma
 ```
 
-## Usage
-
-### Image Reconstruction
-
-Train and run the full reconstruction pipeline:
+## Running the Experiment
 
 ```bash
-# Edit subject IDs and config in reconstruction.sh
-./reconstruction.sh
+python evaluate_retrieval.py
 ```
 
-Or run manually:
-```bash
-# Train model
-python train.py --model_name ENIGMA_sub8 --subj_ids 8 --config_name things_eeg2
-
-# Generate reconstructions  
-python recon_inference.py --model_name ENIGMA_sub8 --subj_ids 8 --config_name things_eeg2
-
-# Evaluate quality
-python evaluate_recons.py --model_name ENIGMA_sub8 --subj_ids 8 --config_name things_eeg2
-```
-
-### Image Retrieval
-
-Train and test retrieval-only model:
+To generate the retrieval demonstration:
 
 ```bash
-# Edit subject IDs and config in retrieval.sh
-./retrieval.sh
-```
-
-Or run manually:
-```bash
-# Train retrieval model
-python train.py --model_name ENIGMA_retrieval_sub8 --subj_ids 8 --config_name things_eeg2 --retrieval_only --num_epochs 50
-
-# Test retrieval
-python recon_inference.py --model_name ENIGMA_retrieval_sub8 --subj_ids 8 --config_name things_eeg2 --retrieval_only
+python demo_retrieval.py
 ```
 
 ## Configuration
 
-Available dataset configs in `configs/`:
-- `things_eeg2.json` - THINGS-EEG2 dataset (10 subjects, 63 channels)
-- `Alljoined-1.6M.json` - Alljoined-1.6M dataset (20 subjects, 32 channels)  
-- `THINGS-EEG2+Alljoined-1.6M.json` - Merged dataset (30 subjects, 32 channels)
+The current experiment uses:
 
-## Output
+`configs/alljoined_sub02.json`
 
-- Model checkpoints/evaluation metrics: `train_logs/{model_name}/`
-- Reconstructed images: `output/{model_name}/`
+## Project Outputs
+
+- `ENIGMA_Retrieval_Accuracy.png`
+- `ENIGMA_Sample_31.png`
+- `ENIGMA_Sample_89.png`
+- `ENIGMA_Combined_Demo.png`
+- `ENIGMA_RESULTS.txt`
 
 ## License
 
-See LICENSE file for details.
+See the LICENSE file for details.
