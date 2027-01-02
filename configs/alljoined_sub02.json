@@ -1,0 +1,15 @@
+
+{
+    "metadata_path": "data/preprocessed_data/Alljoined-1.6M/{subject}/experiment_metadata_categories.parquet",
+    "eeg_trials_train": "data/preprocessed_data/Alljoined-1.6M/{subject}/preprocessed_eeg_training_flat.npy",
+    "eeg_trials_test": "data/preprocessed_data/Alljoined-1.6M/{subject}/preprocessed_eeg_test_flat.npy",
+    "features_train": "data/preprocessed_data/Alljoined-1.6M/features/features_dict_train.pt",
+    "features_test": "data/preprocessed_data/Alljoined-1.6M/features/features_dict_test.pt",
+    "channels": [
+        "Cz", "FCz", "AFz", "Fp1", "F5", "F1", "CP5", "CP3",
+        "CP1", "P1", "P3", "P5", "P7", "PO7", "PO3", "O1",
+        "Pz", "POz", "Oz", "O2", "PO4", "PO8", "P8", "P6",
+        "P4", "P2", "CP2", "CP4", "CP6", "F2", "F6", "Fp2"
+    ],
+    "subjects": ["sub-02"]
+}

@@ -12,6 +12,7 @@ from tqdm import tqdm
 from dataclasses import dataclass
 from torch.utils.data import Dataset
 import pandas as pd
+import duckdb
 
 
 class DataLoaderItem(NamedTuple):
@@ -99,7 +100,7 @@ class EEGDataset(Dataset):
             )
         ):
             filename = self.config.metadata_path.format(subject=subject)
-            data = pd.read_parquet(filename, engine="pyarrow")
+            data = duckdb.connect().execute("SELECT * FROM read_parquet(?)", [filename]).fetchdf()
             stim_df = pd.concat([stim_df, data])
         # Filter to training or test set
         stim_df = stim_df[stim_df["partition"] == self.df_partition]

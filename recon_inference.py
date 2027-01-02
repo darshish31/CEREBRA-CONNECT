@@ -37,7 +37,9 @@ def recon_inference(
         set_seed(seed)
 
     # Set device
-    device = torch.device("cuda")
+    device = torch.device(
+        "cuda" if torch.cuda.is_available() else "cpu"
+    )
 
     subjects = [f"sub-{subj:02d}" for subj in subj_ids]
     torch.hub.set_dir(cache_path)
@@ -107,7 +109,7 @@ def recon_inference(
         # retrieval grid creation and benchmarking
         ground_truth_embeds = test_dataset.get_image_features()
         ground_truth_embeds /= ground_truth_embeds.norm(dim=-1, keepdim=True)
-        ground_truth_images = test_dataset.get_images()
+
 
         if retrieval_only:
             # Compute retrieval metrics
@@ -296,10 +298,8 @@ def main():
     print("-----------------------")
 
     # Multi-gpu will use all devices available to it, this is intended to be controlled via the devices you allocate with SLURM
-    world_size = torch.cuda.device_count()
+    world_size = max(1, torch.cuda.device_count())
     print(f"World size: {world_size}")
-    if world_size < 1:
-        raise ValueError("No GPUs available for reconstruction.")
 
     recon_inference(
         model_path=args.model_path,

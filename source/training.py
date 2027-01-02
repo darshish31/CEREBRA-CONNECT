@@ -1,81 +1,82 @@
+
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-import torch.distributed as dist
 from torch.utils.data import DataLoader
-from torch.utils.data.distributed import DistributedSampler
+
 from .dataset import EEGDataset
-from .utils import gather_features
 
 
 class ClipLoss(nn.Module):
-    def __init__(
+
+    def forward(
         self,
-        local_loss=False,
-        gather_with_grad=False,
-        cache_labels=False,
-        rank=0,
-        world_size=1,
-        use_horovod=False,
+        eeg_features,
+        target_features,
+        logit_scale,
+        identifiers,
     ):
-        super().__init__()
-        self.local_loss = local_loss
-        self.gather_with_grad = gather_with_grad
-        self.cache_labels = cache_labels
-        self.rank = rank
-        self.world_size = world_size
-        self.use_horovod = use_horovod
 
-        # cache state
-        self.prev_num_logits = 0
-        self.labels = {}
+        if eeg_features.shape[0] != target_features.shape[0]:
+            raise ValueError("EEG and target batch sizes must match.")
 
-    def forward(self, image_features, text_features, logit_scale):
-        device = image_features.device
-        if self.world_size > 1:
-            all_image_features, all_text_features = gather_features(
-                image_features,
-                text_features,
-                self.local_loss,
-                self.gather_with_grad,
-                self.rank,
-                self.world_size,
-                self.use_horovod,
+        if len(identifiers) != eeg_features.shape[0]:
+            raise ValueError("Identifier count must match batch size.")
+
+        if eeg_features.shape[0] == 0:
+            raise ValueError("Empty batch received.")
+
+        if isinstance(logit_scale, torch.Tensor):
+            scale = logit_scale
+        else:
+            scale = torch.as_tensor(
+                logit_scale,
+                device=eeg_features.device,
+                dtype=eeg_features.dtype,
             )
 
-            if self.local_loss:
-                logits_per_image = (
-                    logit_scale * image_features @ all_text_features.T
-                )
-                logits_per_text = (
-                    logit_scale * text_features @ all_image_features.T
-                )
-            else:
-                logits_per_image = (
-                    logit_scale * all_image_features @ all_text_features.T
-                )
-                logits_per_text = logits_per_image.T
-        else:
-            logits_per_image = logit_scale * image_features @ text_features.T
-            logits_per_text = logit_scale * text_features @ image_features.T
+        logits = scale * (eeg_features @ target_features.T)
 
-        # calculated ground-truth and cache if enabled
-        num_logits = logits_per_image.shape[0]
-        if self.prev_num_logits != num_logits or device not in self.labels:
-            labels = torch.arange(num_logits, device=device, dtype=torch.long)
-            if self.world_size > 1 and self.local_loss:
-                labels = labels + num_logits * self.rank
-            if self.cache_labels:
-                self.labels[device] = labels
-                self.prev_num_logits = num_logits
-        else:
-            labels = self.labels[device]
+        positive_mask = torch.tensor(
+            [
+                [a == b for b in identifiers]
+                for a in identifiers
+            ],
+            device=logits.device,
+            dtype=torch.bool,
+        )
 
-        total_loss = (
-            F.cross_entropy(logits_per_image, labels)
-            + F.cross_entropy(logits_per_text, labels)
+        def multi_positive_loss(scores, mask):
+
+            log_denominator = torch.logsumexp(
+                scores,
+                dim=1,
+            )
+
+            positive_scores = scores.masked_fill(
+                ~mask,
+                float("-inf"),
+            )
+
+            log_numerator = torch.logsumexp(
+                positive_scores,
+                dim=1,
+            )
+
+            return (log_denominator - log_numerator).mean()
+
+        loss_eeg_to_target = multi_positive_loss(
+            logits,
+            positive_mask,
+        )
+
+        loss_target_to_eeg = multi_positive_loss(
+            logits.T,
+            positive_mask.T,
+        )
+
+        return (
+            loss_eeg_to_target + loss_target_to_eeg
         ) / 2
-        return total_loss
 
 
 def train_epoch(
@@ -90,17 +91,32 @@ def train_epoch(
     retrieval_only,
 ):
     """Train loop for one epoch."""
+
     mse = nn.MSELoss()
     InfoNCE = ClipLoss()
 
+    model.train()
+
     for batch in dataloader:
-        loss = 0
+
+        optimizer.zero_grad()
+
         eeg_data = batch.eeg.to(device, non_blocking=True)
-        labels = batch.class_id
-        img_features = batch.img_vector.to(device, non_blocking=True)
-        img_features_norm = batch.img_vector_norm.to(device, non_blocking=True)
-        txt_features_norm = batch.txt_vector_norm.to(device, non_blocking=True)
+
+        img_features = batch.img_vector.to(
+            device, non_blocking=True
+        )
+
+        img_features_norm = batch.img_vector_norm.to(
+            device, non_blocking=True
+        )
+
+        txt_features_norm = batch.txt_vector_norm.to(
+            device, non_blocking=True
+        )
+
         subjects = batch.subject
+
         if retrieval_only:
             logit_scale = model.logit_scale
         else:
@@ -108,28 +124,49 @@ def train_epoch(
 
         backbone = model(eeg_data, subjects)
 
-        # Backbone loss MSE
-        mse_loss = mse(backbone, img_features) * mse_loss_scale
-        loss += mse_loss
+        # MSE loss
+        mse_loss = (
+            mse(backbone, img_features) * mse_loss_scale
+        )
 
-        # Backbone loss Contrastive
+        # Multi-positive image contrastive loss
         contrastive_loss_img = (
-            InfoNCE(backbone, img_features_norm, logit_scale)
+            InfoNCE(
+                backbone,
+                img_features_norm,
+                logit_scale,
+                batch.img_path,
+            )
             * retrieval_img_loss_scale
         )
+
+        # Multi-positive text contrastive loss
         contrastive_loss_txt = (
-            InfoNCE(backbone, txt_features_norm, logit_scale)
+            InfoNCE(
+                backbone,
+                txt_features_norm,
+                logit_scale,
+                batch.category,
+            )
             * retrieval_txt_loss_scale
         )
-        loss += contrastive_loss_img
-        loss += contrastive_loss_txt
 
-        # Backpropogate
+        loss = (
+            mse_loss
+            + contrastive_loss_img
+            + contrastive_loss_txt
+        )
+
+        # Backpropagation
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+
+        torch.nn.utils.clip_grad_norm_(
+            model.parameters(),
+            1.0,
+        )
+
         optimizer.step()
         lr_scheduler.step()
-        optimizer.zero_grad()
 
 
 def evaluate_epoch(
@@ -141,42 +178,110 @@ def evaluate_epoch(
     retrieval_txt_loss_scale,
     retrieval_only,
 ):
+    """Evaluate model and calculate average losses."""
+
     mse = nn.MSELoss()
     InfoNCE = ClipLoss()
-    loss_total = 0
-    for batch in dataloader:
-        loss = 0
 
-        eeg_data = batch.eeg.to(device, non_blocking=True)
-        labels = batch.class_id
-        img_features = batch.img_vector.to(device, non_blocking=True)
-        img_features_norm = batch.img_vector_norm.to(device, non_blocking=True)
-        txt_features_norm = batch.txt_vector_norm.to(device, non_blocking=True)
-        subjects = batch.subject
-        if retrieval_only:
-            logit_scale = model.logit_scale
-        else:
-            logit_scale = 1
+    loss_total = 0.0
+    mse_total = 0.0
+    contrastive_img_total = 0.0
+    contrastive_txt_total = 0.0
 
-        backbone = model(eeg_data, subjects)
+    num_batches = 0
 
-        # Backbone loss MSE
-        mse_loss = mse(backbone, img_features) * mse_loss_scale
-        loss += mse_loss
+    model.eval()
 
-        # Backbone loss Contrastive
-        contrastive_loss_img = (
-            InfoNCE(backbone, img_features_norm, logit_scale)
-            * retrieval_img_loss_scale
-        )
-        contrastive_loss_txt = (
-            InfoNCE(backbone, txt_features_norm, logit_scale)
-            * retrieval_txt_loss_scale
-        )
-        loss += contrastive_loss_img
-        loss += contrastive_loss_txt
-        loss_total += loss.item()
-    print(f"Loss: {loss.item()}")
+    with torch.no_grad():
+
+        for batch in dataloader:
+
+            eeg_data = batch.eeg.to(
+                device, non_blocking=True
+            )
+
+            img_features = batch.img_vector.to(
+                device, non_blocking=True
+            )
+
+            img_features_norm = batch.img_vector_norm.to(
+                device, non_blocking=True
+            )
+
+            txt_features_norm = batch.txt_vector_norm.to(
+                device, non_blocking=True
+            )
+
+            subjects = batch.subject
+
+            if retrieval_only:
+                logit_scale = model.logit_scale
+            else:
+                logit_scale = 1
+
+            backbone = model(eeg_data, subjects)
+
+            # MSE loss
+            mse_loss = (
+                mse(backbone, img_features)
+                * mse_loss_scale
+            )
+
+            # Multi-positive image contrastive loss
+            contrastive_loss_img = (
+                InfoNCE(
+                    backbone,
+                    img_features_norm,
+                    logit_scale,
+                    batch.img_path,
+                )
+                * retrieval_img_loss_scale
+            )
+
+            # Multi-positive text contrastive loss
+            contrastive_loss_txt = (
+                InfoNCE(
+                    backbone,
+                    txt_features_norm,
+                    logit_scale,
+                    batch.category,
+                )
+                * retrieval_txt_loss_scale
+            )
+
+            loss = (
+                mse_loss
+                + contrastive_loss_img
+                + contrastive_loss_txt
+            )
+
+            loss_total += loss.item()
+            mse_total += mse_loss.item()
+            contrastive_img_total += contrastive_loss_img.item()
+            contrastive_txt_total += contrastive_loss_txt.item()
+
+            num_batches += 1
+
+    if num_batches == 0:
+        raise ValueError("Evaluation dataloader is empty.")
+
+    results = {
+        "loss": loss_total / num_batches,
+        "mse_loss": mse_total / num_batches,
+        "image_contrastive_loss": (
+            contrastive_img_total / num_batches
+        ),
+        "text_contrastive_loss": (
+            contrastive_txt_total / num_batches
+        ),
+    }
+
+    print("\nEvaluation Results:")
+
+    for name, value in results.items():
+        print(f"{name}: {value:.6f}")
+
+    return results
 
 
 def get_dataloaders(
@@ -184,32 +289,37 @@ def get_dataloaders(
     subjects,
     batch_size,
 ):
-    # Train dataset
+
+    # Training dataset
     train_dataset = EEGDataset(
         config_name=config_name,
         subjects=subjects,
         split="train",
     )
+
     train_dataloader = DataLoader(
         train_dataset,
         batch_size=batch_size,
+        shuffle=True,
         num_workers=1,
         drop_last=True,
         pin_memory=False,
         persistent_workers=True,
     )
-    # Test dataset
+
+    # Testing dataset
     test_dataset = EEGDataset(
-        config_name=config_name, subjects=subjects, split="test"
+        config_name=config_name,
+        subjects=subjects,
+        split="test",
     )
 
     test_dataloader = DataLoader(
         test_dataset,
         batch_size=200,
-        num_workers=1,
         drop_last=False,
         pin_memory=False,
-        persistent_workers=True,
+        persistent_workers=False,
     )
 
     return train_dataloader, test_dataloader
@@ -223,17 +333,25 @@ def prepare_optimizer(
     pct_start,
     final_div_factor,
 ):
-    no_decay = ["bias", "LayerNorm.bias", "LayerNorm.weight"]
 
-    # Separate out subject-wise parameters so they don't appear in both groups
-    backbone = [(n, p) for n, p in model.named_parameters()]
-
-    # Split backbone params into decay/no_decay groups, excluding subject-wise
-    backbone_params_decay = [
-        p for n, p in backbone if not any(nd in n for nd in no_decay)
+    no_decay = [
+        "bias",
+        "LayerNorm.bias",
+        "LayerNorm.weight",
     ]
+
+    backbone = [
+        (n, p) for n, p in model.named_parameters()
+    ]
+
+    backbone_params_decay = [
+        p for n, p in backbone
+        if not any(nd in n for nd in no_decay)
+    ]
+
     backbone_params_no_decay = [
-        p for n, p in backbone if any(nd in n for nd in no_decay)
+        p for n, p in backbone
+        if any(nd in n for nd in no_decay)
     ]
 
     opt_grouped_parameters = [
@@ -249,14 +367,19 @@ def prepare_optimizer(
         },
     ]
 
-    optimizer = torch.optim.AdamW(opt_grouped_parameters, lr=max_lr)
+    optimizer = torch.optim.AdamW(
+        opt_grouped_parameters,
+        lr=max_lr,
+    )
 
-    # Match max_lr to the number of param groups so each group keeps its scaled rate
-    param_group_lrs = []
-    for group in opt_grouped_parameters:
-        param_group_lrs.append(group["lr"])
+    param_group_lrs = [
+        group["lr"] for group in opt_grouped_parameters
+    ]
 
-    total_steps = int(num_epochs * len(train_dataloader))
+    total_steps = int(
+        num_epochs * len(train_dataloader)
+    )
+
     lr_scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer,
         max_lr=param_group_lrs,
@@ -265,4 +388,5 @@ def prepare_optimizer(
         pct_start=pct_start,
         anneal_strategy="cos",
     )
+
     return optimizer, lr_scheduler

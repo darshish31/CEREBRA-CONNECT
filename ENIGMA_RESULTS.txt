@@ -1,0 +1,19 @@
+CEREBRA CONNECT - ENIGMA RETRIEVAL RESULTS
+==========================================
+
+Dataset: alljoined_sub02
+Subject: sub-02
+Training samples: 66,791
+Test candidates: 200
+Training epochs: 1
+Model: ENIGMA_sub02_multipos_1epoch
+
+Retrieval Accuracy:
+Top-1: 1.0%
+Top-5: 4.5%
+Top-10: 7.5%
+Top-20: 14.5%
+Top-50: 35.0%
+Top-80: 50.0%
+
+Evaluation: Completed successfully.
